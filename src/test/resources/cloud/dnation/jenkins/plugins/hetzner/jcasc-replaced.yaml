@@ -1,0 +1,15 @@
+jenkins:
+  clouds:
+    - hetzner:
+        name: "hcloud-01"
+        credentialsId: "mock-credentials"
+        instanceCapStr: "1"
+        serverTemplates:
+          - name: template-1
+            serverType: cx21
+            location: nbg1
+            image: name=img1
+            labelStr: java
+            connector:
+              root:
+                sshCredentialsId: "ssh-private-key"

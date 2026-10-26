@@ -53,12 +53,15 @@ import retrofit2.Call;
 import retrofit2.Response;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BiConsumer;
 import java.util.function.Function;
@@ -76,6 +79,17 @@ public class HetznerCloudResourceManager {
     @NonNull
     private final String credentialsId;
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock();
+    /**
+     * Limit for a whole create request and for a whole request for an action status. The read timeout of
+     * the client alone does not end a response that arrives in small pieces. Far above the usual time.
+     */
+    private static final Duration CALL_TIMEOUT = Duration.ofSeconds(60);
+    private volatile Duration callTimeout = CALL_TIMEOUT;
+
+    @VisibleForTesting
+    void setCallTimeout(Duration callTimeout) {
+        this.callTimeout = callTimeout;
+    }
 
     public static HetznerCloudResourceManager create(String credentialsId) {
         return new HetznerCloudResourceManager(credentialsId);
@@ -194,14 +208,20 @@ public class HetznerCloudResourceManager {
      * @param intervalMillis time between polls
      * @return the final {@link ActionDetail}
      * @throws IOException           if an API call fails
-     * @throws IllegalStateException if the action finished with status "error"
-     *                               or did not complete within the timeout
+     * @throws ActionFailedException if the action finished with status "error"
+     * @throws IllegalStateException if the action did not complete within the timeout, or the API did not
+     *                               answer the request for it with success
      */
     public ActionDetail waitForAction(long actionId, long timeoutMillis, long intervalMillis)
             throws IOException, InterruptedException {
         final long deadline = System.currentTimeMillis() + timeoutMillis;
         while (System.currentTimeMillis() < deadline) {
-            final Response<ActionResponse> response = proxy().getActionById(actionId).execute();
+            final Call<ActionResponse> call = proxy().getActionById(actionId);
+            // not longer than the time that is left, but long enough for one request
+            final long limit = callTimeout.toMillis();
+            call.timeout().timeout(Math.max(Math.min(1_000, limit),
+                    Math.min(limit, deadline - System.currentTimeMillis())), TimeUnit.MILLISECONDS);
+            final Response<ActionResponse> response = call.execute();
             final ActionDetail action = assertValidResponse(response, ActionResponse::getAction);
             final String status = action.getStatus();
             if ("success".equals(status)) {
@@ -209,7 +229,7 @@ public class HetznerCloudResourceManager {
             }
             if ("error".equals(status)) {
                 String errorMsg = action.getError() != null ? action.getError().getMessage() : "unknown";
-                throw new IllegalStateException(
+                throw new ActionFailedException(
                         String.format("Hetzner action %d failed: %s", actionId, errorMsg));
             }
             log.debug("Action {} progress: {}%, status: {}", actionId, action.getProgress(), status);
@@ -423,6 +443,27 @@ public class HetznerCloudResourceManager {
     @VisibleForTesting
     HetznerServerInfo createInLocations(HetznerApi api, CreateServerRequest request,
                                         HetznerServerTemplate template, SshKeyDetail sshKey) {
+        final AtomicBoolean uncertain = new AtomicBoolean();
+        try {
+            return tryLocations(api, request, template, sshKey, uncertain);
+        } catch (RuntimeException e) {
+            // OkHttp may have repeated a request on its own, so a refusal does not settle an earlier
+            // attempt, and a later location does not settle it either.
+            if (!uncertain.get() || e instanceof UncertainServerCreationException) {
+                throw e;
+            }
+            final String errorCode = e instanceof ServerCreationException
+                    ? ((ServerCreationException) e).getErrorCode() : null;
+            throw new UncertainServerCreationException(errorCode, e.getMessage(), e);
+        }
+    }
+
+    /**
+     * @param uncertain set when the answer of an attempt does not tell whether the server exists
+     */
+    private HetznerServerInfo tryLocations(HetznerApi api, CreateServerRequest request,
+                                           HetznerServerTemplate template, SshKeyDetail sshKey,
+                                           AtomicBoolean uncertain) {
         // A primary IP picked for one location must not stay on the request when the next location is tried.
         final PublicNetRequest publicNetWithoutPrimaryIp = request.getPublicNet();
         final ConnectivityType ct = template.getConnectivity().getType();
@@ -432,40 +473,64 @@ public class HetznerCloudResourceManager {
             if (ct == ConnectivityType.BOTH || ct == ConnectivityType.PUBLIC_V6 || ct == ConnectivityType.PUBLIC) {
                 Optional.of(template.getPrimaryIp()).ifPresent(ip -> ip.apply(api, request));
             }
-            return createInLocation(api, request, sshKey);
+            try {
+                return createInLocation(api, request, sshKey);
+            } catch (UncertainServerCreationException e) {
+                uncertain.set(true);
+                throw e;
+            }
         });
     }
 
-    private static HetznerServerInfo createInLocation(HetznerApi api, CreateServerRequest request,
-                                                      SshKeyDetail sshKey) {
+    private HetznerServerInfo createInLocation(HetznerApi api, CreateServerRequest request,
+                                               SshKeyDetail sshKey) {
         log.debug("Calling API to create server resource : {}", request);
+        // built outside the try block: a failure up to here happens before the POST request
+        final Call<CreateServerResponse> createServerCall = api.createServer(request);
+        createServerCall.timeout().timeout(callTimeout.toMillis(), TimeUnit.MILLISECONDS);
+        final Response<CreateServerResponse> createServerResponse;
         try {
-            final Response<CreateServerResponse> createServerResponse = api.createServer(request).execute();
-            if (!createServerResponse.isSuccessful()) {
-                String errorBody = null;
-                try {
-                    if (createServerResponse.errorBody() != null) {
-                        errorBody = createServerResponse.errorBody().string();
-                    }
-                } catch (IOException ignored) {
-                    // best effort
-                }
-                String errorCode = Helper.parseHetznerErrorCode(errorBody);
-                throw new ServerCreationException(errorCode,
-                        String.format("Hetzner API error creating server: HTTP %d, code=%s, body=%s",
-                                createServerResponse.code(), errorCode, errorBody));
-            }
-            final HetznerServerInfo info = new HetznerServerInfo(sshKey);
-            final CreateServerResponse body = createServerResponse.body();
-            info.setServerDetail(assertValidResponse(createServerResponse, CreateServerResponse::getServer));
-            info.setCreateAction(body.getAction());
-            if (body.getNextActions() != null) {
-                info.setNextActions(new ArrayList<>(body.getNextActions()));
-            }
-            return info;
-        } catch (IOException e) {
-            throw new IllegalStateException(e);
+            createServerResponse = createServerCall.execute();
+        } catch (IOException | RuntimeException e) {
+            // the request may have reached the API, or the answer of a successful one is unreadable
+            throw new UncertainServerCreationException(e);
         }
+        if (!createServerResponse.isSuccessful()) {
+            String errorBody = null;
+            try {
+                if (createServerResponse.errorBody() != null) {
+                    errorBody = createServerResponse.errorBody().string();
+                }
+            } catch (IOException ignored) {
+                // best effort
+            }
+            String errorCode = Helper.parseHetznerErrorCode(errorBody);
+            final String message = String.format("Hetzner API error creating server: HTTP %d, code=%s, body=%s",
+                    createServerResponse.code(), errorCode, errorBody);
+            // OkHttp can send this request again on its own, and the plugin cannot see that. An earlier
+            // attempt may then have created the server, although this answer refuses it: a timeout
+            // (408), a conflict (409), also in the form of the random name being taken, a rate limit
+            // (429) or a server error. Any other 4xx answer is taken as definite. If it follows such a
+            // repeat, the server of the first attempt is not counted until a listing shows it.
+            final int code = createServerResponse.code();
+            if (code >= 500 || code == 408 || code == 409 || code == 429
+                    || "uniqueness_error".equals(errorCode)) {
+                throw new UncertainServerCreationException(errorCode, message);
+            }
+            throw new ServerCreationException(errorCode, message);
+        }
+        final HetznerServerInfo info = new HetznerServerInfo(sshKey);
+        final CreateServerResponse body = createServerResponse.body();
+        if (body == null || body.getServer() == null) {
+            throw new UncertainServerCreationException(String.format("API returned HTTP %s %s",
+                    createServerResponse.code(), body == null ? "with null body" : "without a server"));
+        }
+        info.setServerDetail(assertValidResponse(createServerResponse, CreateServerResponse::getServer));
+        info.setCreateAction(body.getAction());
+        if (body.getNextActions() != null) {
+            info.setNextActions(new ArrayList<>(body.getNextActions()));
+        }
+        return info;
     }
 
     public List<ServerDetail> fetchAllServers(String cloudName) throws IOException {

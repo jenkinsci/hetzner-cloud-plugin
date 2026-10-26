@@ -305,11 +305,17 @@ It's possible to create images in Hetzner Cloud using Packer.
 - modification of SSH credentials used to connect to VMs require manual removal of key from project's security settings.
   Plugin will automatically create new SSH key in project after it's removed.
 - JRE must already be installed on image that is used to create new server instance.
+- The instance cap counts the servers in the project of the cloud that carry the labels of this plugin and
+  of the cloud name and are `initializing`, `starting` or `running`, plus the servers that the plugin has
+  ordered and that such a listing may not show yet. Servers in other states, like `off`, are not counted
+  otherwise. After a cloud is renamed, servers that were created under the old name are no longer counted.
+- Sometimes the plugin cannot tell whether an ordered server exists or gets started, for example when the
+  response to the create request is lost. It then counts that server until a listing shows it as `running`,
+  for one minute at most. A server that appears or starts later than that can make the cap exceeded.
+  If the HTTP client repeats a create request on its own and the repeat is refused for good, for example
+  with status 403 or 422, the server of the first attempt is not counted until a listing shows it.
 - Working directory of agent on newly provisioned server must already exist and must be accessible by
   user used to launch agent
-- There is possibility of race condition when build executors are demanded in burst,
-  resulting in creation of more VMs than configured cap allows.
-  No known fix exist at this time, but there is possible workaround mentioned [in comment in reported issue](https://github.com/jenkinsci/hetzner-cloud-plugin/issues/85#issuecomment-2310926683)
 
 ### Common problems
 

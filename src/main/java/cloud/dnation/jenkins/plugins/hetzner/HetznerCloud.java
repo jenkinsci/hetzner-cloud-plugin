@@ -18,7 +18,7 @@ package cloud.dnation.jenkins.plugins.hetzner;
 import com.cloudbees.plugins.credentials.CredentialsMatchers;
 import com.cloudbees.plugins.credentials.CredentialsProvider;
 import com.cloudbees.plugins.credentials.common.StandardListBoxModel;
-import com.google.common.primitives.Ints;
+import com.google.common.annotations.VisibleForTesting;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import hudson.Extension;
 import hudson.model.Computer;
@@ -55,6 +55,8 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
 import java.util.stream.Collectors;
 
 @Slf4j
@@ -66,6 +68,7 @@ public class HetznerCloud extends AbstractCloudImpl {
     @Getter
     private transient HetznerCloudResourceManager resourceManager;
     private transient CreationBackoff listingBackoff;
+    private transient ServerOrders serverOrders;
 
     @DataBoundConstructor
     public HetznerCloud(String name, String credentialsId, String instanceCapStr,
@@ -147,11 +150,26 @@ public class HetznerCloud extends AbstractCloudImpl {
         }
     }
 
-    private int runningNodeCount() throws IOException {
-        return Ints.checkedCast(resourceManager.fetchAllServers(name)
-                .stream()
-                .filter(sd -> HetznerConstants.RUNNABLE_STATE_SET.contains(sd.getStatus()))
-                .count());
+    /**
+     * @return servers ordered under the name of this cloud that a listing may not show yet, shared with
+     * every other object of that name, see {@link ServerOrders#of(Jenkins, String)}
+     */
+    synchronized ServerOrders getServerOrders() {
+        return serverOrders != null ? serverOrders : ServerOrders.of(Jenkins.get(), name);
+    }
+
+    synchronized void setServerOrders(ServerOrders serverOrders) {
+        this.serverOrders = serverOrders;
+    }
+
+    @VisibleForTesting
+    Future<Node> submit(Callable<Node> task) {
+        return Computer.threadPoolForRemoting.submit(task);
+    }
+
+    @VisibleForTesting
+    int getPendingProvisions() {
+        return getServerOrders().pendingCount();
     }
 
     @Override
@@ -164,52 +182,69 @@ public class HetznerCloud extends AbstractCloudImpl {
             return plannedNodes;
         }
         final Jenkins jenkinsInstance = Jenkins.get();
-        // One server listing per call: the count does not change while this loop runs, because the
-        // servers it orders are created later by NodeCallable.
-        final int running;
-        try {
-            running = runningNodeCount();
-        } catch (IOException | RuntimeException e) {
-            // An exception thrown from here ends the NodeProvisioner run for all clouds, not only this one.
-            listingFailed(e);
-            return plannedNodes;
-        }
-        listingSucceeded();
-        final int instanceCap = getInstanceCap();
-        try {
+        // One server listing per call. It is opened before the servers are fetched, so that every server
+        // created from then on is still counted for this call, see ServerOrders.
+        try (ServerOrders.Listing listing = getServerOrders().startListing()) {
+            try {
+                listing.record(resourceManager.fetchAllServers(name));
+            } catch (IOException | RuntimeException e) {
+                // An exception thrown from here ends the NodeProvisioner run for all clouds, not only this one.
+                listingFailed(e);
+                return plannedNodes;
+            }
+            listingSucceeded();
+            final int instanceCap = getInstanceCap();
             while (excessWorkload > 0) {
                 if (jenkinsInstance.isQuietingDown() || jenkinsInstance.isTerminating()) {
                     log.warn("Jenkins is going down, no new nodes will be provisioned");
                     break;
                 }
-                int available = instanceCap - running;
                 final HetznerServerTemplate template = pickTemplate(matchingTemplates);
-                log.info("Creating new agent with {} executors, have {} running VMs", template.getNumExecutors(), running);
-                if (available <= 0) {
-                    log.warn("Cloud capacity reached ({}). Has {} VMs running, but want {} more executors",
-                            instanceCap, running , excessWorkload);
+                final String serverName = template.generateNodeName();
+                final ServerOrders.Order order = listing.tryReserve(serverName, instanceCap);
+                if (order == null) {
+                    log.warn("Cloud capacity reached ({}). Has {} VMs running and {} more on order, "
+                                    + "but want {} more executors",
+                            instanceCap, listing.getRunning(), listing.outstanding(), excessWorkload);
                     break;
-                } else {
-                    final String serverName = template.generateNodeName();
+                }
+                boolean submitted = false;
+                try {
+                    // Look only after reserving: an order reserved before a new object is published is
+                    // visible to that object, one reserved after it is withdrawn here.
+                    if (isSuperseded(jenkinsInstance)) {
+                        log.info("Cloud {} has been replaced, not ordering with its old configuration", name);
+                        break;
+                    }
+                    log.info("Creating new agent with {} executors, have {} running VMs and {} on order",
+                            template.getNumExecutors(), listing.getRunning(), listing.outstanding());
                     final ProvisioningActivity.Id provisioningId = new ProvisioningActivity.Id(name, template.getName(),
                             serverName);
                     final HetznerServerAgent agent = template.createAgent(provisioningId, serverName);
                     agent.setMode(template.getMode());
-                    plannedNodes.add(new TrackedPlannedNode(
-                                    provisioningId,
-                                    agent.getNumExecutors(),
-                                    Computer.threadPoolForRemoting.submit(new NodeCallable(agent, this)
-                                    )
-                            )
-                    );
+                    final Future<Node> node = submit(new NodeCallable(agent, this, order));
+                    submitted = true;
+                    plannedNodes.add(new TrackedPlannedNode(provisioningId, agent.getNumExecutors(), node));
                     excessWorkload -= agent.getNumExecutors();
+                } finally {
+                    if (!submitted) {
+                        order.release();
+                    }
                 }
             }
-
         } catch (IOException | Descriptor.FormException e) {
             log.error("Unable to provision node", e);
         }
         return plannedNodes;
+    }
+
+    /**
+     * @return whether Jenkins has another cloud object under this name. {@code false} if it has none, as
+     * after a deletion or a rename.
+     */
+    private boolean isSuperseded(Jenkins jenkins) {
+        final Cloud current = jenkins.getCloud(name);
+        return current != null && current != this;
     }
 
     @Override
