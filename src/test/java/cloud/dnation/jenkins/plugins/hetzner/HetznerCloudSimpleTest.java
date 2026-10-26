@@ -139,7 +139,7 @@ class HetznerCloudSimpleTest {
         // Run the callable on this thread: the static Jenkins mock does not reach the remoting pool.
         final HetznerServerAgent agent = mock(HetznerServerAgent.class);
         when(agent.getTemplate()).thenReturn(tmpl1);
-        assertThrows(IllegalStateException.class, () -> new NodeCallable(agent, cloud).call());
+        assertThrows(IllegalStateException.class, () -> new NodeCallable(agent, cloud, mock(ServerOrders.Order.class)).call());
         assertEquals(1, tmpl1.getCreationBackoff().getFailures());
         assertFalse(cloud.canProvision(cloudState));
         assertTrue(cloud.provision(cloudState, 1).isEmpty());
