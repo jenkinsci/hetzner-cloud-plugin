@@ -24,6 +24,7 @@ import jenkins.model.Jenkins;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.Callable;
@@ -43,7 +44,7 @@ class NodeCallable implements Callable<Node> {
         if (computer != null && computer.isOnline()) {
             return agent;
         }
-        final HetznerServerInfo serverInfo = cloud.getResourceManager().createServer(agent);
+        final HetznerServerInfo serverInfo = createServer();
         agent.setServerInstance(serverInfo);
         final String serverName = serverInfo.getServerDetail().getName();
         final int bootDeadlineMinutes = agent.getTemplate().getBootDeadline();
@@ -91,6 +92,26 @@ class NodeCallable implements Callable<Node> {
         }
 
         return agent;
+    }
+
+    /**
+     * Create the server, and pause the template after a failed creation so the next provisioning
+     * cycles do not repeat the same failing API call (see {@link CreationBackoff}).
+     */
+    private HetznerServerInfo createServer() {
+        final HetznerServerTemplate template = agent.getTemplate();
+        final HetznerServerInfo serverInfo;
+        try {
+            serverInfo = cloud.getResourceManager().createServer(agent);
+        } catch (RuntimeException e) {
+            final CreationBackoff backoff = template.getCreationBackoff();
+            final Duration delay = backoff.recordFailure();
+            log.warn("Server creation for template '{}' failed ({} in a row), not using the template for {} s",
+                    template.getName(), backoff.getFailures(), delay.toSeconds());
+            throw e;
+        }
+        template.getCreationBackoff().recordSuccess();
+        return serverInfo;
     }
 
     private static long remaining(long deadline) {

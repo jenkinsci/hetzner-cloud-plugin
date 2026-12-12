@@ -90,6 +90,9 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
     @NonNull
     private transient HetznerCloud cloud;
 
+    @ToString.Exclude
+    private transient CreationBackoff creationBackoff;
+
     @Setter(onMethod = @__({@DataBoundSetter}))
     @Getter
     private AbstractHetznerSshConnector connector;
@@ -164,6 +167,20 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
         this.location = location;
         this.serverType = serverType;
         readResolve();
+    }
+
+    /**
+     * @return backoff state for failed server creations of this template
+     */
+    synchronized CreationBackoff getCreationBackoff() {
+        if (creationBackoff == null) {
+            creationBackoff = new CreationBackoff();
+        }
+        return creationBackoff;
+    }
+
+    synchronized void setCreationBackoff(CreationBackoff creationBackoff) {
+        this.creationBackoff = creationBackoff;
     }
 
     protected Object readResolve() {
