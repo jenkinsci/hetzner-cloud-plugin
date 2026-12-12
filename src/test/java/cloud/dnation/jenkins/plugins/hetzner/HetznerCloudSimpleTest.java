@@ -24,6 +24,7 @@ import hudson.slaves.Cloud;
 import hudson.slaves.NodeProvisioner;
 import jenkins.model.Jenkins;
 import lombok.extern.slf4j.Slf4j;
+import org.jenkinsci.plugins.cloudstats.TrackedPlannedNode;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,10 +33,14 @@ import org.mockito.stubbing.Answer;
 
 import java.util.Collection;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 
 import static org.awaitility.Awaitility.await;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
@@ -114,6 +119,63 @@ class HetznerCloudSimpleTest {
         );
         Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 1);
         assertTrue(cloud.canProvision(cloudState));
+    }
+
+    //see https://github.com/jenkinsci/hetzner-cloud-plugin/issues/125
+    @Test
+    void testFailedCreationPausesTemplate() throws Exception {
+        when(rsrcMgr.createServer(any())).thenThrow(new IllegalStateException("server type unavailable"));
+        final AtomicLong now = new AtomicLong(1_000_000L);
+        HetznerServerTemplate tmpl1 = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "ccx43");
+        tmpl1.setConnector(mock(AbstractHetznerSshConnector.class));
+        tmpl1.setCreationBackoff(new CreationBackoff(now::get));
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(tmpl1));
+        Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 1);
+        assertTrue(cloud.canProvision(cloudState));
+
+        // Run the callable on this thread: the static Jenkins mock does not reach the remoting pool.
+        final HetznerServerAgent agent = mock(HetznerServerAgent.class);
+        when(agent.getTemplate()).thenReturn(tmpl1);
+        assertThrows(IllegalStateException.class, () -> new NodeCallable(agent, cloud).call());
+        assertEquals(1, tmpl1.getCreationBackoff().getFailures());
+        assertFalse(cloud.canProvision(cloudState));
+        assertTrue(cloud.provision(cloudState, 1).isEmpty());
+
+        now.addAndGet(CreationBackoff.INITIAL_DELAY.toMillis());
+        assertTrue(cloud.canProvision(cloudState));
+    }
+
+    //see https://github.com/jenkinsci/hetzner-cloud-plugin/issues/125
+    @Test
+    void testPausedTemplateIsSkippedForTheSameLabel() {
+        HetznerServerTemplate fsn = new HetznerServerTemplate("fsn", "java", "img1", "fsn1", "ccx43");
+        HetznerServerTemplate nbg = new HetznerServerTemplate("nbg", "java", "img1", "nbg1", "ccx43");
+        fsn.setConnector(mock(AbstractHetznerSshConnector.class));
+        nbg.setConnector(mock(AbstractHetznerSshConnector.class));
+        fsn.getCreationBackoff().recordFailure();
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(fsn, nbg));
+        Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 5);
+
+        assertTrue(cloud.canProvision(cloudState));
+        final Collection<NodeProvisioner.PlannedNode> plannedNodes = cloud.provision(cloudState, 5);
+        assertEquals(5, plannedNodes.size());
+        for (NodeProvisioner.PlannedNode node : plannedNodes) {
+            assertEquals("nbg", ((TrackedPlannedNode) node).getId().getTemplateName());
+        }
+    }
+
+    //see https://github.com/jenkinsci/hetzner-cloud-plugin/issues/125
+    @Test
+    void testServersAreListedOncePerProvisionCall() throws Exception {
+        HetznerServerTemplate tmpl1 = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "cx31");
+        tmpl1.setConnector(mock(AbstractHetznerSshConnector.class));
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(tmpl1));
+
+        assertEquals(3, cloud.provision(new Cloud.CloudState(new LabelAtom("java"), 3), 3).size());
+        verify(rsrcMgr, times(1)).fetchAllServers(anyString());
     }
 
     //see https://github.com/jenkinsci/hetzner-cloud-plugin/issues/15
