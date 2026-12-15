@@ -1,0 +1,22 @@
+<!--
+     Copyright 2026 https://dnation.cloud
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<div>
+    If checked, a line <code>bindAddress targetHost</code> is added to <code>/etc/hosts</code> on the agent for every
+    port forward whose target is a host name, so builds can keep using the original host names
+    (including TLS host name verification).
+    Afterwards <code>dnsmasq</code> is reloaded if it is running, so containers using it as DNS server see the new names.
+    Requires connecting as <code>root</code>, or a user with password-less <code>sudo</code>.
+</div>

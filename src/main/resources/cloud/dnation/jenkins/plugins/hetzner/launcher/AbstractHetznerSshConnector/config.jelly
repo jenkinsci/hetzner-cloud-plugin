@@ -22,4 +22,12 @@
         <f:textbox/>
     </f:entry>
     <f:dropdownDescriptorSelector field="connectionMethod" title="IP address selection" />
+    <f:advanced title="${%Port forwarding}">
+        <f:entry field="portForwards" title="${%Port forwards}">
+            <f:textarea checkMethod="post" />
+        </f:entry>
+        <f:entry field="updateHostsFile" title="${%Map forwarded host names in /etc/hosts}">
+            <f:checkbox default="true" />
+        </f:entry>
+    </f:advanced>
 </j:jelly>
