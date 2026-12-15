@@ -98,6 +98,18 @@ Following attributes are **required** for each server template:
   Default SSH port (`22`) can be overridden to other value.
   Agent VM must be configured for such port already, otherwise SSH connection won't be established.
 
+  Optionally, `Port forwarding` lets agent reach services that only Jenkins controller can reach (e.g. package registry in internal network).
+  Forwards are requested over agent's SSH connection (SSH remote port forwarding) and live as long as agent is connected.
+  - `Port forwards` - one forward per line in format `[bindAddress:]bindPort=targetHost:targetPort`, for example `127.0.0.2:5000=registry.internal.example.com:5000`.
+    Agent listens on `bindAddress:bindPort` (default bind address is `127.0.0.1`), connections are opened from Jenkins controller to `targetHost:targetPort`.
+  - `Map forwarded host names in /etc/hosts` - when checked (default), `targetHost` is mapped to `bindAddress` in `/etc/hosts` on agent,
+    so builds can keep using original host names. `dnsmasq` is reloaded if it is running.
+
+  For bind address other than `127.0.0.1`/`localhost` (e.g. Docker bridge address `172.17.0.1`, so containers on agent can use forward),
+  sshd on agent must allow `GatewayPorts clientspecified`. If it does not, plugin enables it in `/etc/ssh/sshd_config.d/`, reloads sshd and reconnects.
+  Both `/etc/hosts` and sshd changes require connecting as `root` or as user with password-less `sudo`.
+  If any forward can't be established, agent launch fails.
+
 - `Labels` - Labels that identifies jobs that could run on node created from this template.
   Multiple values can be specified when separated by space.
   When no labels are specified and usage mode is set to <strong>Use this node as much as possible</strong>,
@@ -233,6 +245,9 @@ jenkins:
               root:
                 sshCredentialsId: 'ssh-private-key'
                 connectionMethod: "public"
+                portForwards: |
+                  127.0.0.2:5000=registry.internal.example.com:5000
+                updateHostsFile: true
             shutdownPolicy:
               idle:
                 idleMinutes: 10
