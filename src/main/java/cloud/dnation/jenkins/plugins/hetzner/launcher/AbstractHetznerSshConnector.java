@@ -38,6 +38,7 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
 
 import java.util.Collections;
+import java.util.List;
 
 import static cloud.dnation.jenkins.plugins.hetzner.ConfigurationValidator.doCheckNonEmpty;
 
@@ -63,6 +64,26 @@ public abstract class AbstractHetznerSshConnector extends AbstractDescribableImp
     @Setter(onMethod = @__({@DataBoundSetter}))
     protected AbstractConnectionMethod connectionMethod = DefaultConnectionMethod.SINGLETON;
 
+    /**
+     * Remote port forwards to request over the agent's SSH connection, one per line.
+     * See {@link PortForwardSpec} for the format.
+     */
+    @Nullable
+    @Getter
+    @Setter(onMethod = @__({@DataBoundSetter}))
+    protected String portForwards;
+
+    /**
+     * Whether to map the forwarded host names to their bind addresses in {@code /etc/hosts} on the agent.
+     */
+    @Getter
+    @Setter(onMethod = @__({@DataBoundSetter}))
+    protected boolean updateHostsFile = true;
+
+    public List<PortForwardSpec> getPortForwardSpecs() {
+        return PortForwardSpec.parse(portForwards);
+    }
+
     public HetznerServerComputerLauncher createLauncher() {
         return new HetznerServerComputerLauncher(this);
     }
@@ -81,6 +102,19 @@ public abstract class AbstractHetznerSshConnector extends AbstractDescribableImp
         @RequirePOST
         public FormValidation doCheckSshCredentialsId(@QueryParameter String sshCredentialsId) {
             return doCheckNonEmpty(sshCredentialsId, "SSH credentials");
+        }
+
+        // this method does not have any side effect, nor does it read any state.
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
+        @Restricted(NoExternalUse.class)
+        @RequirePOST
+        public FormValidation doCheckPortForwards(@QueryParameter String portForwards) {
+            try {
+                PortForwardSpec.parse(portForwards);
+                return FormValidation.ok();
+            } catch (IllegalArgumentException e) {
+                return FormValidation.error(e.getMessage());
+            }
         }
 
         @Restricted(NoExternalUse.class)

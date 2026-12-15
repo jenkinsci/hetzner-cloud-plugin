@@ -1,0 +1,43 @@
+<!--
+     Copyright 2026 https://dnation.cloud
+
+ Licensed under the Apache License, Version 2.0 (the "License");
+ you may not use this file except in compliance with the License.
+ You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+ Unless required by applicable law or agreed to in writing, software
+ distributed under the License is distributed on an "AS IS" BASIS,
+ WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ See the License for the specific language governing permissions and
+ limitations under the License.
+-->
+<div>
+    Services to tunnel from the Jenkins controller to the agent through the agent's SSH connection
+    (SSH remote port forwarding). Lets agents outside your internal network reach selected internal services.
+    <p>
+    One entry per line, <code>#</code> starts a comment:
+    <pre>[bindAddress:]bindPort=targetHost:targetPort</pre>
+    Example:
+    <pre>
+127.0.0.2:5000=registry.internal.example.com:5000
+127.0.0.3:8081=repo.internal.example.com:8081</pre>
+    The agent listens on <code>bindAddress:bindPort</code> (default bind address <code>127.0.0.1</code>);
+    connections are opened from the controller to <code>targetHost:targetPort</code>.
+    <p>
+    Requirements on the agent image:
+    <ul>
+        <li><code>AllowTcpForwarding yes</code> in sshd (default).</li>
+        <li>If any bind address other than <code>127.0.0.1</code>/<code>localhost</code> is used, sshd needs
+            <code>GatewayPorts clientspecified</code>. If <code>sshd -T</code> does not report it, the plugin writes
+            <code>/etc/ssh/sshd_config.d/50-jenkins-tunnel.conf</code> (as root, or via <code>sudo -n</code>),
+            reloads sshd and reconnects before requesting the forwards. This needs an sshd that includes
+            <code>sshd_config.d</code> (e.g. Ubuntu) and a systemd unit named <code>ssh</code> or
+            <code>sshd</code>.</li>
+        <li>After requesting the forwards, the plugin checks with <code>ss</code> that sshd really listens on each
+            such IPv4 bind address (sshd falls back to the loopback interface without reporting an error) and
+            aborts the launch otherwise. Without <code>ss</code> on the agent this check is skipped.</li>
+    </ul>
+    Forwards live as long as the agent connection. If a forward cannot be established, the agent launch fails.
+</div>
