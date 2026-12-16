@@ -25,6 +25,8 @@ import java.util.function.LongSupplier;
  * successful creation resets it. While the pause lasts, the cloud does not offer the template, so it
  * does not call the API for it on every provisioning cycle, and another template for the same label
  * can be used instead. The state is kept in memory only.
+ * <p>
+ * {@link HetznerCloud} uses the same delays for the whole cloud after a failed server listing.
  */
 final class CreationBackoff {
     static final Duration INITIAL_DELAY = Duration.ofMinutes(1);
