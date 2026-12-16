@@ -31,7 +31,9 @@ import org.junit.jupiter.api.Test;
 import org.mockito.MockedStatic;
 import org.mockito.stubbing.Answer;
 
+import java.io.IOException;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -176,6 +178,76 @@ class HetznerCloudSimpleTest {
 
         assertEquals(3, cloud.provision(new Cloud.CloudState(new LabelAtom("java"), 3), 3).size());
         verify(rsrcMgr, times(1)).fetchAllServers(anyString());
+    }
+
+    //see https://github.com/jenkinsci/hetzner-cloud-plugin/issues/125
+    @Test
+    void testRateLimitedListingPausesCloud() throws Exception {
+        when(rsrcMgr.fetchAllServers(anyString()))
+                .thenThrow(new IllegalArgumentException("Invalid response code: 429"))
+                .thenReturn(Collections.emptyList());
+        final AtomicLong now = new AtomicLong(1_000_000L);
+        HetznerServerTemplate tmpl1 = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "cx31");
+        tmpl1.setConnector(mock(AbstractHetznerSshConnector.class));
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(tmpl1));
+        cloud.setListingBackoff(new CreationBackoff(now::get));
+        Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 1);
+
+        assertTrue(cloud.provision(cloudState, 1).isEmpty());
+        assertFalse(cloud.canProvision(cloudState));
+        assertTrue(cloud.provision(cloudState, 1).isEmpty());
+        verify(rsrcMgr, times(1)).fetchAllServers(anyString());
+
+        now.addAndGet(CreationBackoff.INITIAL_DELAY.toMillis());
+        assertTrue(cloud.canProvision(cloudState));
+        assertEquals(1, cloud.provision(cloudState, 1).size());
+        assertEquals(0, cloud.getListingBackoff().getFailures());
+    }
+
+    @Test
+    void testOverlappingSuccessDoesNotEndPause() throws Exception {
+        HetznerServerTemplate tmpl1 = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "cx31");
+        tmpl1.setConnector(mock(AbstractHetznerSshConnector.class));
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(tmpl1));
+        Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 1);
+        when(rsrcMgr.fetchAllServers(anyString())).thenAnswer(invocation -> {
+            cloud.provision(cloudState, 1);
+            return Collections.emptyList();
+        }).thenThrow(new IllegalArgumentException("Invalid response code: 429"));
+
+        cloud.provision(cloudState, 1);
+        verify(rsrcMgr, times(2)).fetchAllServers(anyString());
+        assertFalse(cloud.canProvision(cloudState));
+    }
+
+    @Test
+    void testOverlappingFailuresCountOnce() throws Exception {
+        HetznerServerTemplate tmpl1 = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "cx31");
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(tmpl1));
+        Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 1);
+        when(rsrcMgr.fetchAllServers(anyString())).thenAnswer(invocation -> {
+            cloud.provision(cloudState, 1);
+            throw new IllegalArgumentException("Invalid response code: 429");
+        }).thenThrow(new IllegalArgumentException("Invalid response code: 429"));
+
+        cloud.provision(cloudState, 1);
+        verify(rsrcMgr, times(2)).fetchAllServers(anyString());
+        assertEquals(1, cloud.getListingBackoff().getFailures());
+    }
+
+    @Test
+    void testUnreachableApiPausesCloud() throws Exception {
+        when(rsrcMgr.fetchAllServers(anyString())).thenThrow(new IOException("timeout"));
+        HetznerServerTemplate tmpl1 = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "cx31");
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10",
+                Lists.newArrayList(tmpl1));
+        Cloud.CloudState cloudState = new Cloud.CloudState(new LabelAtom("java"), 1);
+
+        assertTrue(cloud.provision(cloudState, 1).isEmpty());
+        assertFalse(cloud.canProvision(cloudState));
     }
 
     //see https://github.com/jenkinsci/hetzner-cloud-plugin/issues/15

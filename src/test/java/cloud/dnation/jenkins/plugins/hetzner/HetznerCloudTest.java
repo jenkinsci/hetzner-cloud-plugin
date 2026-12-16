@@ -15,6 +15,8 @@
  */
 package cloud.dnation.jenkins.plugins.hetzner;
 
+import hudson.model.Label;
+import hudson.slaves.Cloud;
 import org.htmlunit.html.DomElement;
 import org.htmlunit.html.HtmlPage;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,8 +24,10 @@ import org.junit.jupiter.api.Test;
 import org.jvnet.hudson.test.JenkinsRule;
 
 import java.util.ArrayList;
+import java.util.List;
 import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -52,5 +56,22 @@ class HetznerCloudTest {
                     .filter(element -> element.hasAttribute("value"))
                     .anyMatch(element -> cloud.name.equals(element.getAttribute("value"))), "No input with value " + cloud.name);
         }
+    }
+
+    /**
+     * Jenkins caches which clouds serve a label, and only provisions labels that have a cloud or a node.
+     */
+    @Test
+    void testLabelFirstUsedDuringPauseIsStillProvisioned() {
+        final HetznerServerTemplate template = new HetznerServerTemplate("tmpl1", "java", "img1", "fsn1", "cx31");
+        final HetznerCloud cloud = new HetznerCloud("hcloud-01", "mock-credentials", "10", List.of(template));
+        j.jenkins.clouds.add(cloud);
+        cloud.getListingBackoff().recordFailure();
+        template.getCreationBackoff().recordFailure();
+
+        final Label label = j.jenkins.getLabel("java");
+        assertTrue(j.jenkins.getLabels().contains(label));
+        assertFalse(cloud.canProvision(new Cloud.CloudState(label, 1)));
+        assertFalse(j.jenkins.getLabels().contains(j.jenkins.getLabel("unknown")));
     }
 }

@@ -35,7 +35,6 @@ import hudson.util.ListBoxModel;
 import java.util.Objects;
 import jenkins.model.Jenkins;
 import lombok.Getter;
-import lombok.SneakyThrows;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.commons.lang3.RandomStringUtils;
 import org.jenkinsci.plugins.cloudstats.ProvisioningActivity;
@@ -50,6 +49,7 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
 
 import java.io.IOException;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -65,6 +65,7 @@ public class HetznerCloud extends AbstractCloudImpl {
     private List<HetznerServerTemplate> serverTemplates;
     @Getter
     private transient HetznerCloudResourceManager resourceManager;
+    private transient CreationBackoff listingBackoff;
 
     @DataBoundConstructor
     public HetznerCloud(String name, String credentialsId, String instanceCapStr,
@@ -108,8 +109,45 @@ public class HetznerCloud extends AbstractCloudImpl {
         return this;
     }
 
-    @SneakyThrows
-    private int runningNodeCount() {
+    /**
+     * @return backoff state for failed server listings, shared by all templates of this cloud
+     */
+    synchronized CreationBackoff getListingBackoff() {
+        if (listingBackoff == null) {
+            listingBackoff = new CreationBackoff();
+        }
+        return listingBackoff;
+    }
+
+    synchronized void setListingBackoff(CreationBackoff listingBackoff) {
+        this.listingBackoff = listingBackoff;
+    }
+
+    // Jenkins provisions labels concurrently, so listings can overlap. One that ends after another has
+    // already started a pause neither extends nor ends that pause.
+    private void listingFailed(Exception e) {
+        final CreationBackoff backoff = getListingBackoff();
+        synchronized (backoff) {
+            if (backoff.isActive()) {
+                log.debug("Unable to list servers of cloud {}, which is already paused", name, e);
+                return;
+            }
+            final Duration delay = backoff.recordFailure();
+            log.warn("Unable to list servers of cloud {} ({} failures in a row), not provisioning for {} seconds",
+                    name, backoff.getFailures(), delay.toSeconds(), e);
+        }
+    }
+
+    private void listingSucceeded() {
+        final CreationBackoff backoff = getListingBackoff();
+        synchronized (backoff) {
+            if (!backoff.isActive()) {
+                backoff.recordSuccess();
+            }
+        }
+    }
+
+    private int runningNodeCount() throws IOException {
         return Ints.checkedCast(resourceManager.fetchAllServers(name)
                 .stream()
                 .filter(sd -> HetznerConstants.RUNNABLE_STATE_SET.contains(sd.getStatus()))
@@ -128,7 +166,15 @@ public class HetznerCloud extends AbstractCloudImpl {
         final Jenkins jenkinsInstance = Jenkins.get();
         // One server listing per call: the count does not change while this loop runs, because the
         // servers it orders are created later by NodeCallable.
-        final int running = runningNodeCount();
+        final int running;
+        try {
+            running = runningNodeCount();
+        } catch (IOException | RuntimeException e) {
+            // An exception thrown from here ends the NodeProvisioner run for all clouds, not only this one.
+            listingFailed(e);
+            return plannedNodes;
+        }
+        listingSucceeded();
         final int instanceCap = getInstanceCap();
         try {
             while (excessWorkload > 0) {
@@ -172,22 +218,37 @@ public class HetznerCloud extends AbstractCloudImpl {
     }
 
     /**
-     * Templates that match the label and are not backing off after a failed server creation.
+     * Jenkins caches this answer per label and does not provision labels without a cloud, so it must not
+     * depend on a pause, which would then outlast its delay.
+     */
+    @Override
+    public boolean canProvision(Label label) {
+        return serverTemplates.stream().anyMatch(t -> matches(t, label));
+    }
+
+    /**
+     * Templates that match the label and are not backing off after a failed server creation. Empty
+     * while the whole cloud is backing off after a failed server listing.
      */
     private List<HetznerServerTemplate> getTemplates(Label label) {
-        return serverTemplates.stream().filter(t -> !t.getCreationBackoff().isActive()).filter(t -> {
-                    //no labels has been provided in template
-                    if (t.getLabels().isEmpty()) {
-                        return Node.Mode.NORMAL.equals(t.getMode());
-                    } else {
-                        if (Node.Mode.NORMAL.equals(t.getMode())) {
-                            return label == null || label.matches(t.getLabels());
-                        } else {
-                            return label != null && label.matches(t.getLabels());
-                        }
-                    }
-                })
+        if (getListingBackoff().isActive()) {
+            return Collections.emptyList();
+        }
+        return serverTemplates.stream()
+                .filter(t -> !t.getCreationBackoff().isActive())
+                .filter(t -> matches(t, label))
                 .collect(Collectors.toList());
+    }
+
+    private static boolean matches(HetznerServerTemplate template, Label label) {
+        //no labels has been provided in template
+        if (template.getLabels().isEmpty()) {
+            return Node.Mode.NORMAL.equals(template.getMode());
+        }
+        if (Node.Mode.NORMAL.equals(template.getMode())) {
+            return label == null || label.matches(template.getLabels());
+        }
+        return label != null && label.matches(template.getLabels());
     }
 
     @SuppressWarnings("unused")
