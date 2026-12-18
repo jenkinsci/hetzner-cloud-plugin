@@ -134,4 +134,10 @@ public class HetznerServerTemplateTest {
     public void testCheckLocationEmpty() {
         assertEquals(FormValidation.Kind.ERROR, checkLocation("", "").kind);
     }
+
+    @Test
+    public void testDuplicateLocationsTriedOnce() {
+        var tmpl = new HetznerServerTemplate("tmpl", "lbl", "img", "fsn1, fsn1, nbg1", "cx12");
+        assertEquals(List.of("fsn1", "nbg1"), tmpl.getLocations());
+    }
 }
