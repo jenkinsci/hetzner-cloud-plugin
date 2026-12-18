@@ -119,6 +119,13 @@ public class Helper {
         return Arrays.stream(str.split(",")).map(Long::parseLong).toList();
     }
 
+    public static List<String> nameList(String str) {
+        if (str == null) {
+            return Collections.emptyList();
+        }
+        return Arrays.stream(str.split(",")).map(String::trim).filter(s -> !s.isEmpty()).toList();
+    }
+
     public static <T, E> List<E> getPayload(@NonNull Response<T> response, @NonNull Function<T, List<E>> mapper) {
         final T body = response.body();
         if (body == null) {

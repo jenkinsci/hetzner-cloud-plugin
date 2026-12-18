@@ -24,6 +24,8 @@ import io.jenkins.plugins.casc.model.CNode;
 import jenkins.model.Jenkins;
 import org.junit.jupiter.api.Test;
 
+import java.util.List;
+
 import static io.jenkins.plugins.casc.misc.Util.getJenkinsRoot;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
@@ -50,5 +52,13 @@ class JCasCTest {
         final CNode cloud = getJenkinsRoot(ctx).get("clouds");
         assertNotNull(cloud);
     }
-}
 
+    @Test
+    @ConfiguredWithCode("jcasc-locations.yaml")
+    void testConfigureLocationList(JenkinsConfiguredWithCodeRule j) {
+        final HetznerCloud cloud = (HetznerCloud) Jenkins.get().clouds.getByName("hcloud-01");
+        assertNotNull(cloud);
+        assertEquals(List.of("fsn1", "nbg1"), cloud.getServerTemplates().get(0).getLocations());
+        assertEquals("fsn1, nbg1", cloud.getServerTemplates().get(0).getLocation());
+    }
+}
