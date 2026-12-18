@@ -46,6 +46,7 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
 
 import java.io.IOException;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -170,6 +171,13 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
     }
 
     /**
+     * @return locations in the order they are tried, parsed from the comma-separated {@link #getLocation()}
+     */
+    public List<String> getLocations() {
+        return Helper.nameList(location);
+    }
+
+    /**
      * @return backoff state for failed server creations of this template
      */
     synchronized CreationBackoff getCreationBackoff() {
@@ -186,7 +194,7 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
     protected Object readResolve() {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         labels = Label.parse(labelStr);
-        if (Strings.isNullOrEmpty(location)) {
+        if (getLocations().isEmpty()) {
             throw new IllegalArgumentException("Location must be specified");
         }
         if (numExecutors == 0) {
