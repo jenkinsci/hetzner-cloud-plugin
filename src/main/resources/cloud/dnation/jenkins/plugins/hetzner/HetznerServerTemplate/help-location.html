@@ -16,6 +16,15 @@
 <div>
     Name of location where to create server such as <code>fsn1</code> or <code>nbg1-dc3</code>
     <p></p>
+    Several locations can be given as a comma-separated list, for example <code>fsn1, nbg1, hel1</code>.
+    They are tried in this order: when Hetzner has no capacity for the server type in a location
+    (API error <code>resource_unavailable</code> or <code>placement_error</code>), the server is created in the next one.
+    A location that had no capacity is tried last for a while (1 to 15 minutes). Any other error fails the creation.
+    <p></p>
+    Volumes belong to a single location, so with Volume IDs set only the first location is used.
+    A private network covers one network zone, so keep all locations in the same zone
+    (<code>fsn1</code>, <code>nbg1</code> and <code>hel1</code> are all in <code>eu-central</code>).
+    <p></p>
     To obtain list of locations, you can use following curl command:
     <p>
     <pre>

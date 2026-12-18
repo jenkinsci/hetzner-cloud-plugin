@@ -46,6 +46,8 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -303,8 +305,9 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
         @Restricted(NoExternalUse.class)
         @RequirePOST
         public FormValidation doVerifyLocation(@QueryParameter String location,
-                                               @QueryParameter String credentialsId) {
-            return verifyLocation(location, credentialsId).toFormValidation();
+                                               @QueryParameter String credentialsId,
+                                               @QueryParameter String network) {
+            return verifyLocation(location, credentialsId, network).toFormValidation();
         }
 
         @Restricted(NoExternalUse.class)
@@ -373,8 +376,24 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
 
         @Restricted(NoExternalUse.class)
         @RequirePOST
-        public FormValidation doCheckLocation(@QueryParameter String location) {
-            return doCheckNonEmpty(location, "Location");
+        public FormValidation doCheckLocation(@QueryParameter String location, @QueryParameter String volumeIds) {
+            if (Strings.isNullOrEmpty(location)) {
+                return doCheckNonEmpty(location, "Location");
+            }
+            final List<String> entries = Arrays.stream(location.split(",", -1)).map(String::trim).toList();
+            if (entries.contains("")) {
+                return FormValidation.error("Location list contains an empty entry");
+            }
+            final Set<String> seen = new HashSet<>();
+            for (String entry : entries) {
+                if (!seen.add(entry)) {
+                    return FormValidation.error("Location " + entry + " is listed more than once");
+                }
+            }
+            if (!Strings.isNullOrEmpty(volumeIds) && entries.size() > 1) {
+                return FormValidation.error("Volumes belong to one location; only the first location is used");
+            }
+            return FormValidation.ok();
         }
 
         @Restricted(NoExternalUse.class)

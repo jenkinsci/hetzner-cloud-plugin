@@ -36,7 +36,7 @@
     <f:entry title="${%Location}" field="location">
         <f:textbox/>
         <f:validateButton title="${%Verify location}" progress="${%Testing...}" method="verifyLocation"
-                          with="location,credentialsId"/>
+                          with="location,credentialsId,network"/>
     </f:entry>
     <f:entry title="${%Network ID or label expression}" field="network">
         <f:textbox/>

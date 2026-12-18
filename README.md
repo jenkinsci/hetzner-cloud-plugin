@@ -129,6 +129,9 @@ Following attributes are **required** for each server template:
 - `Server type` - type of server
 
 - `Location` - The name of location. Please note that datacenter name is no longer [supported per change in cloud](https://docs.hetzner.cloud/changelog#2026-07).
+  Several locations can be given as a comma-separated list, for example `fsn1, nbg1, hel1`.
+  They are tried in this order, and the next one is used when Hetzner has no capacity for the server type in the current one.
+  With `Volume IDs to attach` set, only the first location is used.
 
 These additional attributes can be specified, but are not required:
 
@@ -216,7 +219,7 @@ jenkins:
           - name: ubuntu2-cx21
             serverType: cx21
             remoteFs: /var/lib/jenkins
-            location: fsn1
+            location: "fsn1, nbg1"
             image: name=jenkins
             mode: NORMAL
             numExecutors: 1

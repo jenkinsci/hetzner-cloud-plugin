@@ -29,6 +29,7 @@ import cloud.dnation.hetznerclient.GetPlacementGroupsResponse;
 import cloud.dnation.hetznerclient.GetServerTypesResponse;
 import cloud.dnation.hetznerclient.GetVolumeByIdResponse;
 import cloud.dnation.hetznerclient.HetznerApi;
+import cloud.dnation.hetznerclient.LocationDetail;
 import com.google.common.base.Preconditions;
 import com.google.common.base.Strings;
 import com.google.common.base.Throwables;
@@ -37,7 +38,12 @@ import hudson.util.FormValidation;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
 
 @Slf4j
 public class ConfigurationValidator {
@@ -184,23 +190,35 @@ public class ConfigurationValidator {
     }
 
     /**
-     * Attempt to validate location name.
+     * Attempt to validate location names.
      *
-     * @param location      name of location to validate
+     * @param location      comma-separated names of locations to validate
      * @param credentialsId credentialsId used for client connection
+     * @param network       network ID or label expression of the template, may be empty
      * @return ValidationResult representing result
      */
-    static ValidationResult verifyLocation(String location, String credentialsId) {
-        if (Strings.isNullOrEmpty(location)) {
+    static ValidationResult verifyLocation(String location, String credentialsId, String network) {
+        final List<String> names = Helper.nameList(location);
+        if (names.isEmpty()) {
             return new ValidationResult(false, "Location is empty");
         }
         return validateWithClient(api -> {
-            final GetLocationsResponse result = api.getAllLocationsWithName(location).execute().body();
-            Preconditions.checkArgument(result.getLocations().size() == 1,
-                    "Expected exactly one result, got %s", result.getLocations().size());
-            return new ValidationResult(true, "Found: " +
-                    result.getLocations().get(0).getDescription());
-
+            final List<LocationDetail> found = new ArrayList<>();
+            for (String name : names) {
+                final List<LocationDetail> matches = Helper.assertValidResponse(
+                        api.getAllLocationsWithName(name).execute(), GetLocationsResponse::getLocations);
+                Preconditions.checkArgument(matches.size() == 1,
+                        "Expected exactly one result for %s, got %s", name, matches.size());
+                found.add(matches.get(0));
+            }
+            final Set<String> zones = found.stream().map(LocationDetail::getNetworkZone)
+                    .collect(Collectors.toCollection(TreeSet::new));
+            if (!Strings.isNullOrEmpty(network) && zones.size() > 1) {
+                return ValidationResult.warning("Locations span network zones " + zones
+                        + "; a private network covers only one zone");
+            }
+            return new ValidationResult(true, "Found: " + found.stream().map(LocationDetail::getDescription)
+                    .collect(Collectors.joining(", ")));
         }, credentialsId);
     }
 
@@ -256,6 +274,21 @@ public class ConfigurationValidator {
         static final ValidationResult OK = new ValidationResult(true, "OK");
         private final boolean success;
         private final String message;
+        private final boolean warning;
+
+        ValidationResult(boolean success, String message) {
+            this(success, message, false);
+        }
+
+        private ValidationResult(boolean success, String message, boolean warning) {
+            this.success = success;
+            this.message = message;
+            this.warning = warning;
+        }
+
+        static ValidationResult warning(String message) {
+            return new ValidationResult(true, message, true);
+        }
 
         static ValidationResult fromException(Throwable e) {
             log.warn("API invocation failed", e);
@@ -268,6 +301,9 @@ public class ConfigurationValidator {
          * @return FormValidation
          */
         FormValidation toFormValidation() {
+            if (warning) {
+                return FormValidation.warning(message);
+            }
             if (success) {
                 return FormValidation.ok(message);
             } else {
