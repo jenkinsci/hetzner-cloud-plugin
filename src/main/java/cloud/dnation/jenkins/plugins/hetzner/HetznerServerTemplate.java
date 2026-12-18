@@ -179,7 +179,7 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
      * @return locations in the order they are tried, parsed from the comma-separated {@link #getLocation()}
      */
     public List<String> getLocations() {
-        return Helper.nameList(location);
+        return Helper.nameList(location).stream().distinct().toList();
     }
 
     /**
