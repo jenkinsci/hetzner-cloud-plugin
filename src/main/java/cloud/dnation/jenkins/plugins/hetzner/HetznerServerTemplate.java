@@ -46,6 +46,9 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
 
 import java.io.IOException;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
@@ -92,6 +95,9 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
 
     @ToString.Exclude
     private transient CreationBackoff creationBackoff;
+
+    @ToString.Exclude
+    private transient LocationFallback locationFallback;
 
     @Setter(onMethod = @__({@DataBoundSetter}))
     @Getter
@@ -170,6 +176,13 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
     }
 
     /**
+     * @return locations in the order they are tried, parsed from the comma-separated {@link #getLocation()}
+     */
+    public List<String> getLocations() {
+        return Helper.nameList(location).stream().distinct().toList();
+    }
+
+    /**
      * @return backoff state for failed server creations of this template
      */
     synchronized CreationBackoff getCreationBackoff() {
@@ -183,10 +196,30 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
         this.creationBackoff = creationBackoff;
     }
 
+    synchronized LocationFallback getLocationFallback() {
+        if (locationFallback == null) {
+            locationFallback = new LocationFallback();
+        }
+        return locationFallback;
+    }
+
+    /**
+     * @return locations to try for the next server, in order; only the first one when volumes are attached,
+     * because a volume belongs to a single location
+     */
+    List<String> getCandidateLocations() {
+        final List<String> locations = getLocations();
+        if (!Strings.isNullOrEmpty(volumeIds) && locations.size() > 1) {
+            log.warn("Template '{}' has Volume IDs, so only location {} is used", name, locations.get(0));
+            return List.of(locations.get(0));
+        }
+        return getLocationFallback().order(locations);
+    }
+
     protected Object readResolve() {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         labels = Label.parse(labelStr);
-        if (Strings.isNullOrEmpty(location)) {
+        if (getLocations().isEmpty()) {
             throw new IllegalArgumentException("Location must be specified");
         }
         if (numExecutors == 0) {
@@ -272,8 +305,9 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
         @Restricted(NoExternalUse.class)
         @RequirePOST
         public FormValidation doVerifyLocation(@QueryParameter String location,
-                                               @QueryParameter String credentialsId) {
-            return verifyLocation(location, credentialsId).toFormValidation();
+                                               @QueryParameter String credentialsId,
+                                               @QueryParameter String network) {
+            return verifyLocation(location, credentialsId, network).toFormValidation();
         }
 
         @Restricted(NoExternalUse.class)
@@ -340,10 +374,28 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
             return doCheckNonEmpty(serverType, "Server type");
         }
 
+        // this method does not have any side effect, nor does it read any state.
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
         @Restricted(NoExternalUse.class)
         @RequirePOST
-        public FormValidation doCheckLocation(@QueryParameter String location) {
-            return doCheckNonEmpty(location, "Location");
+        public FormValidation doCheckLocation(@QueryParameter String location, @QueryParameter String volumeIds) {
+            if (Strings.isNullOrEmpty(location)) {
+                return doCheckNonEmpty(location, "Location");
+            }
+            final List<String> entries = Arrays.stream(location.split(",", -1)).map(String::trim).toList();
+            if (entries.contains("")) {
+                return FormValidation.error("Location list contains an empty entry");
+            }
+            final Set<String> seen = new HashSet<>();
+            for (String entry : entries) {
+                if (!seen.add(entry)) {
+                    return FormValidation.error("Location " + entry + " is listed more than once");
+                }
+            }
+            if (!Strings.isNullOrEmpty(volumeIds) && entries.size() > 1) {
+                return FormValidation.error("Volumes belong to one location; only the first location is used");
+            }
+            return FormValidation.ok();
         }
 
         @Restricted(NoExternalUse.class)

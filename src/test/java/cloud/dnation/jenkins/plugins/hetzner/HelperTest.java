@@ -19,6 +19,7 @@ import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
 
 import okhttp3.MediaType;
 import okhttp3.ResponseBody;
@@ -126,5 +127,12 @@ class HelperTest {
         assertTrue(Helper.isValidLabelValue("cloud-01"));
         assertTrue(Helper.isValidLabelValue("cloud_01"));
         assertFalse(Helper.isValidLabelValue("cloud 01"));
+    }
+
+    @Test
+    void testNameList() {
+        assertEquals(List.of("fsn1", "nbg1", "hel1"), Helper.nameList(" fsn1, nbg1 ,hel1"));
+        assertEquals(List.of(), Helper.nameList(null));
+        assertEquals(List.of(), Helper.nameList(" , "));
     }
 }
