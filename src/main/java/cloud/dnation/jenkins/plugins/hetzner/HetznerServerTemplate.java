@@ -94,6 +94,9 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
     @ToString.Exclude
     private transient CreationBackoff creationBackoff;
 
+    @ToString.Exclude
+    private transient LocationFallback locationFallback;
+
     @Setter(onMethod = @__({@DataBoundSetter}))
     @Getter
     private AbstractHetznerSshConnector connector;
@@ -189,6 +192,26 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
 
     synchronized void setCreationBackoff(CreationBackoff creationBackoff) {
         this.creationBackoff = creationBackoff;
+    }
+
+    synchronized LocationFallback getLocationFallback() {
+        if (locationFallback == null) {
+            locationFallback = new LocationFallback();
+        }
+        return locationFallback;
+    }
+
+    /**
+     * @return locations to try for the next server, in order; only the first one when volumes are attached,
+     * because a volume belongs to a single location
+     */
+    List<String> getCandidateLocations() {
+        final List<String> locations = getLocations();
+        if (!Strings.isNullOrEmpty(volumeIds) && locations.size() > 1) {
+            log.warn("Template '{}' has Volume IDs, so only location {} is used", name, locations.get(0));
+            return List.of(locations.get(0));
+        }
+        return getLocationFallback().order(locations);
     }
 
     protected Object readResolve() {

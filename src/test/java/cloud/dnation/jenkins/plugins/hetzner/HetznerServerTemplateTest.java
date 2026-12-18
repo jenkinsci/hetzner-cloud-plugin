@@ -76,4 +76,24 @@ public class HetznerServerTemplateTest {
                 () -> new HetznerServerTemplate("tmpl", "lbl", "img", " , ", "cx12"));
         assertEquals("Location must be specified", e.getMessage());
     }
+
+    @Test
+    public void testVolumesUseFirstLocationOnly() {
+        var tmpl = new HetznerServerTemplate("tmpl", "lbl", "img", "fsn1, nbg1", "cx12");
+        tmpl.setVolumeIds("123");
+        assertEquals(List.of("fsn1"), tmpl.getCandidateLocations());
+    }
+
+    @Test
+    public void testCandidateLocationsFollowBackoff() {
+        var tmpl = new HetznerServerTemplate("tmpl", "lbl", "img", "fsn1, nbg1", "cx12");
+        assertEquals(List.of("fsn1", "nbg1"), tmpl.getCandidateLocations());
+        tmpl.getLocationFallback().run(List.of("fsn1", "nbg1"), location -> {
+            if ("fsn1".equals(location)) {
+                throw new ServerCreationException("resource_unavailable", "no capacity");
+            }
+            return location;
+        });
+        assertEquals(List.of("nbg1", "fsn1"), tmpl.getCandidateLocations());
+    }
 }

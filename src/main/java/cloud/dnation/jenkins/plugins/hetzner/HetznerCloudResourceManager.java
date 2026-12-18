@@ -408,14 +408,39 @@ public class HetznerCloudResourceManager {
             createServerRequest.setImage(imageId);
             createServerRequest.setName(agent.getNodeName());
             createServerRequest.setSshKeys(Collections.singletonList(sshKey.getName()));
-            createServerRequest.setLocation(agent.getTemplate().getLocation());
             createServerRequest.setLabels(createLabelsForServer(agent.getTemplate().getCloud().name));
+            return createInLocations(proxy(), createServerRequest, agent.getTemplate(), sshKey);
+        } catch (IOException e) {
+            throw new IllegalStateException(e);
+        } finally {
+            lock.writeLock().unlock();
+        }
+    }
+
+    /**
+     * Create the server in the first of the template's locations that has capacity.
+     */
+    @VisibleForTesting
+    HetznerServerInfo createInLocations(HetznerApi api, CreateServerRequest request,
+                                        HetznerServerTemplate template, SshKeyDetail sshKey) {
+        // A primary IP picked for one location must not stay on the request when the next location is tried.
+        final PublicNetRequest publicNetWithoutPrimaryIp = request.getPublicNet();
+        final ConnectivityType ct = template.getConnectivity().getType();
+        return template.getLocationFallback().run(template.getCandidateLocations(), location -> {
+            request.setLocation(location);
+            request.setPublicNet(publicNetWithoutPrimaryIp);
             if (ct == ConnectivityType.BOTH || ct == ConnectivityType.PUBLIC_V6 || ct == ConnectivityType.PUBLIC) {
-                Optional.of(agent.getTemplate().getPrimaryIp()).ifPresent(ip -> ip.apply(proxy(), createServerRequest));
+                Optional.of(template.getPrimaryIp()).ifPresent(ip -> ip.apply(api, request));
             }
-            log.debug("Calling API to create server resource : {}", createServerRequest);
-            final Response<CreateServerResponse> createServerResponse = proxy().createServer(createServerRequest)
-                    .execute();
+            return createInLocation(api, request, sshKey);
+        });
+    }
+
+    private static HetznerServerInfo createInLocation(HetznerApi api, CreateServerRequest request,
+                                                      SshKeyDetail sshKey) {
+        log.debug("Calling API to create server resource : {}", request);
+        try {
+            final Response<CreateServerResponse> createServerResponse = api.createServer(request).execute();
             if (!createServerResponse.isSuccessful()) {
                 String errorBody = null;
                 try {
@@ -426,7 +451,7 @@ public class HetznerCloudResourceManager {
                     // best effort
                 }
                 String errorCode = Helper.parseHetznerErrorCode(errorBody);
-                throw new IllegalStateException(
+                throw new ServerCreationException(errorCode,
                         String.format("Hetzner API error creating server: HTTP %d, code=%s, body=%s",
                                 createServerResponse.code(), errorCode, errorBody));
             }
@@ -440,8 +465,6 @@ public class HetznerCloudResourceManager {
             return info;
         } catch (IOException e) {
             throw new IllegalStateException(e);
-        } finally {
-            lock.writeLock().unlock();
         }
     }
 
