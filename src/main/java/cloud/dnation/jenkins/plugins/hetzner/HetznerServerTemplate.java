@@ -374,6 +374,8 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
             return doCheckNonEmpty(serverType, "Server type");
         }
 
+        // this method does not have any side effect, nor does it read any state.
+        @SuppressWarnings("lgtm[jenkins/no-permission-check]")
         @Restricted(NoExternalUse.class)
         @RequirePOST
         public FormValidation doCheckLocation(@QueryParameter String location, @QueryParameter String volumeIds) {
