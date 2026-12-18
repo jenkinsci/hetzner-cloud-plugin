@@ -15,6 +15,7 @@
  */
 package cloud.dnation.jenkins.plugins.hetzner;
 
+import hudson.util.FormValidation;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -95,5 +96,42 @@ public class HetznerServerTemplateTest {
             return location;
         });
         assertEquals(List.of("nbg1", "fsn1"), tmpl.getCandidateLocations());
+    }
+
+    private FormValidation checkLocation(String location, String volumeIds) {
+        return j.jenkins.getDescriptorByType(HetznerServerTemplate.DescriptorImpl.class)
+                .doCheckLocation(location, volumeIds);
+    }
+
+    @Test
+    public void testCheckLocationAcceptsList() {
+        assertEquals(FormValidation.Kind.OK, checkLocation("fsn1, nbg1", "").kind);
+    }
+
+    @Test
+    public void testCheckLocationRejectsEmptyEntry() {
+        var result = checkLocation("fsn1, ,nbg1", "");
+        assertEquals(FormValidation.Kind.ERROR, result.kind);
+        assertEquals("Location list contains an empty entry", result.getMessage());
+    }
+
+    @Test
+    public void testCheckLocationRejectsDuplicate() {
+        var result = checkLocation("fsn1, fsn1", "");
+        assertEquals(FormValidation.Kind.ERROR, result.kind);
+        assertEquals("Location fsn1 is listed more than once", result.getMessage());
+    }
+
+    @Test
+    public void testCheckLocationWithVolumes() {
+        var result = checkLocation("fsn1, nbg1", "123");
+        assertEquals(FormValidation.Kind.ERROR, result.kind);
+        assertEquals("Volumes belong to one location; only the first location is used", result.getMessage());
+        assertEquals(FormValidation.Kind.OK, checkLocation("fsn1", "123").kind);
+    }
+
+    @Test
+    public void testCheckLocationEmpty() {
+        assertEquals(FormValidation.Kind.ERROR, checkLocation("", "").kind);
     }
 }
