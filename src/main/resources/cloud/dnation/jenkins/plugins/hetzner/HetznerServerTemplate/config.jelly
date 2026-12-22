@@ -91,4 +91,13 @@
             <f:textarea/>
         </f:entry>
     </f:advanced>
+    <f:descriptorList title="${%Node Properties}" field="nodeProperties"
+                      instances="${descriptor.nodePropertiesForForm(instance)}"
+                      descriptors="${descriptor.nodePropertyDescriptors}">
+        <f:block>
+            <div class="jenkins-form-description">
+                ${%Changes apply to agents created after saving. Existing agents keep their values.}
+            </div>
+        </f:block>
+    </f:descriptorList>
 </j:jelly>

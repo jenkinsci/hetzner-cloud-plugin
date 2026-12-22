@@ -20,6 +20,7 @@ import cloud.dnation.jenkins.plugins.hetzner.launcher.AbstractHetznerSshConnecto
 import cloud.dnation.jenkins.plugins.hetzner.primaryip.AbstractPrimaryIpStrategy;
 import cloud.dnation.jenkins.plugins.hetzner.shutdown.AbstractShutdownPolicy;
 import com.google.common.base.Strings;
+import edu.umd.cs.findbugs.annotations.CheckForNull;
 import edu.umd.cs.findbugs.annotations.NonNull;
 import edu.umd.cs.findbugs.annotations.SuppressFBWarnings;
 import hudson.Extension;
@@ -27,8 +28,13 @@ import hudson.Util;
 import hudson.model.AbstractDescribableImpl;
 import hudson.model.Descriptor;
 import hudson.model.Label;
+import hudson.model.Saveable;
 import hudson.model.Node.Mode;
 import hudson.model.labels.LabelAtom;
+import hudson.slaves.EnvironmentVariablesNodeProperty;
+import hudson.slaves.NodeProperty;
+import hudson.slaves.NodePropertyDescriptor;
+import hudson.util.DescribableList;
 import hudson.util.FormValidation;
 import jenkins.model.Jenkins;
 import lombok.AccessLevel;
@@ -46,6 +52,7 @@ import org.kohsuke.stapler.QueryParameter;
 import org.kohsuke.stapler.interceptor.RequirePOST;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
@@ -163,6 +170,12 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
     @Setter(onMethod = @__({@DataBoundSetter}))
     private String volumeIds;
 
+    /**
+     * Node properties copied to every agent. Excluded from toString, as variable values may be sensitive.
+     */
+    @ToString.Exclude
+    private DescribableList<NodeProperty<?>, NodePropertyDescriptor> nodeProperties;
+
     @DataBoundConstructor
     @SuppressFBWarnings("NP_NONNULL_FIELD_NOT_INITIALIZED_IN_CONSTRUCTOR")
     public HetznerServerTemplate(String name, String labelStr, String image,
@@ -216,6 +229,59 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
         return getLocationFallback().order(locations);
     }
 
+    /**
+     * @return node properties of agents provisioned from this template, never null
+     */
+    @NonNull
+    public DescribableList<NodeProperty<?>, NodePropertyDescriptor> getNodeProperties() {
+        return nodeProperties;
+    }
+
+    /**
+     * @param nodeProperties node properties, only environment variables are supported; null means none.
+     *                       Several environment variable blocks are merged into one.
+     * @throws IllegalArgumentException if any property is null or of an unsupported type
+     */
+    @DataBoundSetter
+    public void setNodeProperties(List<? extends NodeProperty<?>> nodeProperties) throws IOException {
+        final List<? extends NodeProperty<?>> properties = Util.fixNull(nodeProperties);
+        for (NodeProperty<?> property : properties) {
+            if (property == null) {
+                throw new IllegalArgumentException("A node property must not be null");
+            }
+            if (!(property instanceof EnvironmentVariablesNodeProperty)) {
+                throw new IllegalArgumentException("Unsupported node property type: "
+                        + property.getClass().getName());
+            }
+        }
+        this.nodeProperties.replaceBy(mergeEnvironmentVariables(properties));
+    }
+
+    /**
+     * Combine all environment variable blocks into one, as the configuration form can only show one block
+     * and would drop the others on save. The result is what a permanent agent with several blocks gets:
+     * the later block wins for the same name.
+     */
+    private static List<NodeProperty<?>> mergeEnvironmentVariables(List<? extends NodeProperty<?>> properties) {
+        final List<NodeProperty<?>> result = new ArrayList<>();
+        final List<EnvironmentVariablesNodeProperty.Entry> entries = new ArrayList<>();
+        final List<EnvironmentVariablesNodeProperty> blocks = new ArrayList<>();
+        for (NodeProperty<?> property : properties) {
+            if (property instanceof EnvironmentVariablesNodeProperty block) {
+                blocks.add(block);
+                entries.addAll(block.getEnv());
+            } else {
+                result.add(property);
+            }
+        }
+        if (blocks.size() == 1) {
+            result.add(blocks.get(0));
+        } else if (!blocks.isEmpty()) {
+            result.add(new EnvironmentVariablesNodeProperty(entries));
+        }
+        return result;
+    }
+
     protected Object readResolve() {
         Jenkins.get().checkPermission(Jenkins.ADMINISTER);
         labels = Label.parse(labelStr);
@@ -250,6 +316,11 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
             prefix = "";
         }
         prefix = prefix.toLowerCase(Locale.ROOT);
+        if (nodeProperties == null) {
+            nodeProperties = new DescribableList<>(Saveable.NOOP);
+        } else {
+            nodeProperties = new DescribableList<>(Saveable.NOOP, mergeEnvironmentVariables(nodeProperties));
+        }
         return this;
     }
 
@@ -295,6 +366,29 @@ public class HetznerServerTemplate extends AbstractDescribableImpl<HetznerServer
             return Messages.serverTemplate_displayName();
         }
 
+        /**
+         * The list of a template can be changed without going through its setter. The configuration form can
+         * only show one environment variable block, so it gets the blocks merged. This is not a getter of the
+         * template, as Configuration as Code would export that as a second attribute.
+         *
+         * @param template the template shown in the form, null for a new one
+         * @return a copy of its node properties with all environment variable blocks merged into one, or null
+         */
+        @CheckForNull
+        public DescribableList<NodeProperty<?>, NodePropertyDescriptor> nodePropertiesForForm(
+                @CheckForNull HetznerServerTemplate template) {
+            return template == null ? null
+                    : new DescribableList<>(Saveable.NOOP, mergeEnvironmentVariables(template.nodeProperties));
+        }
+
+        /**
+         * @return node property types which can be configured on a server template
+         */
+        @NonNull
+        public List<NodePropertyDescriptor> getNodePropertyDescriptors() {
+            return List.of(Jenkins.get()
+                    .getDescriptorByType(EnvironmentVariablesNodeProperty.DescriptorImpl.class));
+        }
 
         @Restricted(NoExternalUse.class)
         @RequirePOST

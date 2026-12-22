@@ -16,6 +16,8 @@
 package cloud.dnation.jenkins.plugins.hetzner;
 
 import hudson.model.TaskListener;
+import hudson.slaves.EnvironmentVariablesNodeProperty;
+import hudson.tools.ToolLocationNodeProperty;
 import org.jenkinsci.plugins.cloudstats.ProvisioningActivity;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -24,11 +26,15 @@ import org.jvnet.hudson.test.junit.jupiter.WithJenkins;
 
 import java.lang.reflect.Field;
 import java.util.Collections;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNotSame;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for {@link HetznerServerAgent} exception safety.
@@ -48,8 +54,15 @@ class HetznerServerAgentTest {
     }
 
     private HetznerServerAgent createTestAgent() throws Exception {
-        HetznerServerTemplate template = new HetznerServerTemplate(
+        return createTestAgent(createTestTemplate());
+    }
+
+    private static HetznerServerTemplate createTestTemplate() {
+        return new HetznerServerTemplate(
                 "test-template", "test-label", "test-image", "fsn1", "cx31");
+    }
+
+    private HetznerServerAgent createTestAgent(HetznerServerTemplate template) throws Exception {
         HetznerCloud cloud = new HetznerCloud(
                 "test-cloud", "mock-credentials", "10",
                 Collections.singletonList(template));
@@ -133,5 +146,91 @@ class HetznerServerAgentTest {
         assertNull(agent.getCloud());
         assertEquals("test-cloud", agent.getCloudName(),
                 "cloudName must survive after transient cloud field is nulled (deserialization)");
+    }
+
+    // -- node properties: every agent gets its own copy of the template's variables --
+
+    @Test
+    void agentFromTemplateWithoutVariablesHasNoNodeProperties() throws Exception {
+        assertTrue(createTestAgent().getNodeProperties().isEmpty());
+    }
+
+    @Test
+    void agentsGetIndependentCopiesOfTemplateVariables() throws Exception {
+        HetznerServerTemplate template = createTestTemplate();
+        template.setNodeProperties(List.of(envProperty("bar")));
+        var source = envOf(template.getNodeProperties().get(EnvironmentVariablesNodeProperty.class));
+
+        var first = envOf(createTestAgent(template).getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class));
+        var second = envOf(createTestAgent(template).getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class));
+
+        assertEquals(source.getEnvVars(), first.getEnvVars());
+        assertEquals(source.getEnvVars(), second.getEnvVars());
+        assertNotSame(first, second);
+        assertNotSame(first, source);
+        assertNotSame(second, source);
+        assertNotSame(first.getEnvVars(), second.getEnvVars());
+        assertNotSame(first.getEnvVars(), source.getEnvVars());
+        assertNotSame(second.getEnvVars(), source.getEnvVars());
+
+        first.getEnvVars().put("FOO", "changed");
+        assertEquals("bar", second.getEnvVars().get("FOO"));
+        assertEquals("bar", source.getEnvVars().get("FOO"));
+    }
+
+    @Test
+    void templateChangesAffectOnlyLaterAgents() throws Exception {
+        HetznerServerTemplate template = createTestTemplate();
+        template.setNodeProperties(List.of(envProperty("bar")));
+        HetznerServerAgent before = createTestAgent(template);
+
+        template.getNodeProperties().get(EnvironmentVariablesNodeProperty.class).getEnvVars().put("FOO", "mutated");
+        assertEquals("bar", before.getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class).getEnvVars().get("FOO"));
+
+        template.setNodeProperties(List.of(envProperty("new")));
+        assertEquals("bar", before.getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class).getEnvVars().get("FOO"));
+        assertEquals("new", createTestAgent(template).getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class).getEnvVars().get("FOO"));
+    }
+
+    @Test
+    void addingAnotherNodePropertyKeepsEnvironmentVariables() throws Exception {
+        HetznerServerTemplate template = createTestTemplate();
+        template.setNodeProperties(List.of(envProperty("bar")));
+        HetznerServerAgent agent = createTestAgent(template);
+
+        agent.getNodeProperties().add(new ToolLocationNodeProperty());
+
+        assertNotNull(agent.getNodeProperties().get(ToolLocationNodeProperty.class));
+        assertEquals("bar", agent.getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class).getEnvVars().get("FOO"));
+    }
+
+    @Test
+    void propertyOfAnotherTypeIsNotCopiedToTheAgent() throws Exception {
+        HetznerServerTemplate template = createTestTemplate();
+        template.setNodeProperties(List.of(envProperty("bar")));
+        // the setter rejects other types, but the list itself does not
+        template.getNodeProperties().add(new ToolLocationNodeProperty());
+
+        HetznerServerAgent agent = createTestAgent(template);
+
+        assertNull(agent.getNodeProperties().get(ToolLocationNodeProperty.class));
+        assertEquals(1, agent.getNodeProperties().size());
+        assertEquals("bar", agent.getNodeProperties()
+                .get(EnvironmentVariablesNodeProperty.class).getEnvVars().get("FOO"));
+    }
+
+    private static EnvironmentVariablesNodeProperty envOf(EnvironmentVariablesNodeProperty property) {
+        assertNotNull(property);
+        return property;
+    }
+
+    private static EnvironmentVariablesNodeProperty envProperty(String value) {
+        return new EnvironmentVariablesNodeProperty(new EnvironmentVariablesNodeProperty.Entry("FOO", value));
     }
 }
