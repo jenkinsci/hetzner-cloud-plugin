@@ -1,0 +1,58 @@
+#
+#     Copyright 2026 https://dnation.cloud
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#          http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+---
+jenkins:
+  clouds:
+    - hetzner:
+        name: "hcloud-blocks"
+        credentialsId: "hcloud-api-token"
+        instanceCapStr: "10"
+        serverTemplates:
+          - name: two-blocks
+            serverType: cx21
+            location: fsn1
+            image: name=jenkins
+            labelStr: java
+            connector:
+              root:
+                sshCredentialsId: 'ssh-private-key'
+            nodeProperties:
+              - envVars:
+                  env:
+                    - key: "FOO"
+                      value: "first"
+                    - key: "ONLY_FIRST"
+                      value: "a"
+              - envVars:
+                  env:
+                    - key: "FOO"
+                      value: "second"
+                    - key: "ONLY_SECOND"
+                      value: "b"
+credentials:
+  system:
+    domainCredentials:
+      - credentials:
+          - string:
+              scope: SYSTEM
+              id: "hcloud-api-token"
+              secret: "not-a-real-token"
+          - basicSSHUserPrivateKey:
+              scope: SYSTEM
+              id: "ssh-private-key"
+              username: "jenkins"
+              privateKeySource:
+                directEntry:
+                  privateKey: "not-a-real-key"
