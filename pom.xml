@@ -94,6 +94,15 @@
                     <failOnError>false</failOnError>
                 </configuration>
             </plugin>
+            <plugin>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <configuration>
+                    <systemPropertyVariables>
+                        <!-- the periodic cleanup uses the API client of every configured cloud, keep it off the real API -->
+                        <cloud.dnation.hetznerclient.apiendpoint>http://127.0.0.1:9/</cloud.dnation.hetznerclient.apiendpoint>
+                    </systemPropertyVariables>
+                </configuration>
+            </plugin>
         </plugins>
     </build>
     <dependencies>
