@@ -180,6 +180,48 @@ These additional attributes can be specified, but are not required:
 - `Volume IDs to attach` - Volume IDs which should be attached to the Server at the creation time. Volumes must be in the same Location.
   Note that volumes can be mounted into **single server** at the time.
 
+### Environment variables per server template
+
+A server template can define environment variables. They work like the
+`Environment variables` node property of a permanent agent: every agent created from the
+template gets them, and builds on that agent see them.
+
+In the UI, open the server template, tick `Environment variables` under `Node Properties`
+and add the names and values. With Configuration as Code:
+
+```yaml
+jenkins:
+  clouds:
+    - hetzner:
+        name: "hcloud-01"
+        credentialsId: "hcloud-api-token"
+        serverTemplates:
+          - name: ubuntu2-cx21
+            serverType: cx21
+            location: fsn1
+            image: name=jenkins
+            labelStr: java
+            connector:
+              root:
+                sshCredentialsId: 'ssh-private-key'
+            nodeProperties:
+              - envVars:
+                  env:
+                    - key: "FOO"
+                      value: "bar"
+```
+
+Only environment variables are supported; other node properties are rejected.
+Several `envVars` entries in one template are merged into one; for the same name the later entry wins.
+
+**Which agents a change reaches:** an agent copies the variables when it is created.
+After you save a changed template, only agents created afterwards have the new values.
+Agents that already exist keep their old values, for running builds and for later builds,
+until they are removed. To apply a change at once, delete the idle agents of the template.
+
+The values are stored in plain text in the Jenkins configuration, so do not put secrets in them.
+Use credentials for secrets.
+
 ### Scripted configuration using Groovy
 
 ```groovy

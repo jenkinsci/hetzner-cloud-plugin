@@ -24,7 +24,9 @@ import hudson.model.TaskListener;
 import hudson.slaves.AbstractCloudComputer;
 import hudson.slaves.AbstractCloudSlave;
 import hudson.slaves.ComputerLauncher;
+import hudson.slaves.EnvironmentVariablesNodeProperty;
 import hudson.slaves.EphemeralNode;
+import hudson.slaves.NodeProperty;
 import java.io.Serial;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -73,6 +75,12 @@ public class HetznerServerAgent extends AbstractCloudSlave implements EphemeralN
         setNumExecutors(template.getNumExecutors());
         setMode(template.getMode() == null ? Mode.EXCLUSIVE : template.getMode());
         setRetentionStrategy(template.getShutdownPolicy().getRetentionStrategy());
+        // a new instance per agent, as the variables of a property are mutable
+        for (NodeProperty<?> property : template.getNodeProperties()) {
+            if (property instanceof EnvironmentVariablesNodeProperty source) {
+                getNodeProperties().add(new EnvironmentVariablesNodeProperty(source.getEnv()));
+            }
+        }
         readResolve();
     }
 
